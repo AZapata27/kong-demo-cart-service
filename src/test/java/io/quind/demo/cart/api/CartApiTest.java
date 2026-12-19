@@ -3,7 +3,11 @@ package io.quind.demo.cart.api;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -12,10 +16,20 @@ import static org.hamcrest.Matchers.startsWith;
 
 /**
  * Black-box tests of the HTTP contract, ported one-to-one from v1 (MockMvc → RestAssured).
- * Same scenarios, same URLs, same expected JSON.
+ * Same scenarios, same URLs, same expected JSON. They need a Postgres:
+ * {@code docker compose up -d postgres} (database cart_test).
  */
 @QuarkusTest
 class CartApiTest {
+
+    @Inject
+    DataSource dataSource;
+
+    /** Was Spring's {@code @Sql("/reset.sql")}. */
+    @BeforeEach
+    void resetDatabase() throws Exception {
+        TestDatabase.run(dataSource, "/reset.sql");
+    }
 
     @Test
     void fullShoppingFlow() {

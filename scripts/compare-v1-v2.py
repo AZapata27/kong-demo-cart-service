@@ -2,6 +2,8 @@
 """
 Runs the same scenario against v1 and v2 and diffs status codes, content types and JSON
 bodies. Generated values (ids, timestamps, Location, runtime/version) are normalised.
+Both versions share one Postgres, so it also checks that a cart created in one version
+can be used from the other.
 
 Usage: python3 scripts/compare-v1-v2.py [V1_URL] [V2_URL]
 Default: http://localhost:8081 and http://localhost:8082 (docker compose ports).
@@ -57,7 +59,6 @@ def scenario(base):
     step("version", "GET", "/version")
     status, _, payload = call(base, "GET", "/health/readiness")
     out.append(("health (status only)", status, "-", {"status": payload.get("status")}))
-    step("products", "GET", "/products")
     cart = step("create cart", "POST", "/carts", {"customerId": "diff"})
     cid = cart["id"]
     step("add KB-001", "POST", f"/carts/{cid}/items", {"sku": "KB-001", "quantity": 1})
@@ -80,9 +81,30 @@ def scenario(base):
     return out
 
 
+def cross_version():
+    """A cart opened in v1 and finished in v2 (and the other way round)."""
+    ok = True
+    for first, second in ((V1, V2), (V2, V1)):
+        _, _, cart = call(first, "POST", "/carts", {"customerId": "cross"})
+        call(first, "POST", f"/carts/{cart['id']}/items", {"sku": "CB-004", "quantity": 2})
+        s1, _, read = call(second, "GET", f"/carts/{cart['id']}")
+        s2, _, done = call(second, "POST", f"/carts/{cart['id']}/checkout")
+        s3, _, closed = call(first, "POST", f"/carts/{cart['id']}/items", {"sku": "CB-004", "quantity": 1})
+        good = (s1 == 200 and read["items"][0]["quantity"] == 2 and s2 == 200
+                and done["status"] == "CHECKED_OUT" and s3 == 422 and closed["code"] == "CART_CLOSED")
+        label = "v1 -> v2" if first == V1 else "v2 -> v1"
+        print(f"{'OK  ' if good else 'FAIL'} cross-version {label}: create+add in one, read+checkout in the other,"
+              f" then the first sees it closed ({s1}, {s2}, {s3})")
+        ok = ok and good
+    return ok
+
+
 def main():
+    # Catalog first, before any checkout changes the shared stock.
+    p1, p2 = call(V1, "GET", "/products"), call(V2, "GET", "/products")
+    print(f"{'OK  ' if p1 == p2 else 'DIFF'} products               v1={p1[0]} v2={p2[0]}")
     a, b = scenario(V1), scenario(V2)
-    diffs = 0
+    diffs = 0 if p1 == p2 else 1
     for (name, s1, c1, p1), (_, s2, c2, p2) in zip(a, b):
         same = (s1, c1, p1) == (s2, c2, p2)
         print(f"{'OK  ' if same else 'DIFF'} {name:22} v1={s1} {c1:26} v2={s2} {c2}")
@@ -90,8 +112,9 @@ def main():
             diffs += 1
             print("     v1:", json.dumps(p1, sort_keys=True))
             print("     v2:", json.dumps(p2, sort_keys=True))
-    print(f"\n{len(a) - diffs}/{len(a)} steps identical")
-    sys.exit(1 if diffs else 0)
+    print(f"\n{len(a) + 1 - diffs}/{len(a) + 1} steps identical\n")
+    shared = cross_version()
+    sys.exit(1 if diffs or not shared else 0)
 
 
 if __name__ == "__main__":

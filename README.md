@@ -1,7 +1,7 @@
 # cart-service
 
 Microservicio de carrito de compras. **v2 corre en Quarkus 3.33 LTS con Java 25** y es la
-migración de la v1 en Spring Boot 3.5 con Java 21, que queda en el tag `v1.0.0`. También es el
+migración de la v1 en Spring Boot 3.5 con Java 21, que queda en el tag `v1.1.0`. También es el
 backend real de la PoC de canary release con Kong Konnect.
 
 La idea de la demo es esta: v1 y v2 exponen **el mismo contrato HTTP** (`api/openapi.yaml`),
@@ -10,13 +10,13 @@ Kong reparte el tráfico entre las dos, y cada respuesta dice quién contestó c
 
 ## Stack
 
-| | v1 (tag `v1.0.0`) | v2 (`main`) |
+| | v1 (tag `v1.1.0`) | v2 (`main`) |
 |---|---|---|
 | Java | 21 | 25 |
 | Framework | Spring Boot 3.5.16 | Quarkus 3.33.5.1 (LTS) |
 | REST | Spring Web MVC | Quarkus REST (Jakarta REST) |
 | Persistencia | Spring Data JPA | Hibernate ORM with Panache |
-| Base de datos | H2 en memoria + Flyway | igual, con las mismas migraciones |
+| Base de datos | PostgreSQL 17 + Flyway | **la misma base**, con las mismas migraciones |
 | Contrato | springdoc → `api/openapi.yaml` | SmallRye OpenAPI, con un test de drift contra ese archivo |
 | Errores | `ProblemDetail` (RFC 9457) | mapper propio con la misma forma |
 | Health | Actuator | SmallRye Health en los mismos paths |
@@ -58,8 +58,9 @@ Códigos de error: `CART_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `ITEM_NOT_IN_CART` (40
 ## Correrlo
 
 ```bash
-./mvnw verify                 # 18 tests: dominio, contrato HTTP y drift de OpenAPI (Java 25)
-./mvnw quarkus:dev            # http://localhost:8080/swagger-ui, con live reload
+docker compose up -d postgres # Postgres en :5432 (bases cart y cart_test)
+./mvnw verify                 # 18 tests: dominio, contrato HTTP y drift de OpenAPI (Java 25, usan cart_test)
+./mvnw quarkus:dev            # http://localhost:8080/swagger-ui con live reload (usa cart)
 ```
 
 `http/cart.http` tiene el recorrido completo para el HTTP Client de IntelliJ o el REST
@@ -69,13 +70,13 @@ Client de VS Code.
 
 ```bash
 # 1. Imagen de v1 desde el tag (una sola vez)
-git worktree add ../cart-service-v1 v1.0.0
-docker build -t cart-service:1.0.0-spring ../cart-service-v1
+git worktree add ../cart-service-v1 v1.1.0
+docker build -t cart-service:1.1.0-spring ../cart-service-v1
 
-# 2. v1 en :8081 y v2 en :8082
+# 2. Postgres, v1 en :8081 y v2 en :8082, todos sobre la misma base
 docker compose up --build -d
 
-# 3. Mismo escenario contra las dos; termina en error si alguna respuesta difiere
+# 3. Mismo escenario contra las dos + carritos que cruzan de versión; falla si algo difiere
 python3 scripts/compare-v1-v2.py
 ```
 
@@ -139,11 +140,19 @@ en el mismo host. Es solo una referencia: hay que repetir la medición en una m�
 2. Cada cambio va en una rama corta (`feature/…`, `fix/…`) que sale de `main`.
 3. Se abre un PR. El CI corre los tests, la imagen JVM y la imagen nativa.
 4. Se hace merge con squash cuando el CI está en verde, y la rama se borra.
-5. Las versiones se marcan con tags (`v1.0.0`, `v2.0.0`).
+5. Las versiones se marcan con tags (`v1.0.0` con H2, `v1.1.0` con Postgres, `v2.0.0`).
 
-## Pendiente conocido
+## Base de datos compartida
 
-Cada versión tiene su propia H2 en memoria. En un canary, un carrito creado en v1 no existe en
-v2 (404). Para la demo con Kong hay dos caminos: una base Postgres compartida con un esquema
-compatible entre versiones, o afinidad de sesión en Kong (consistent hashing). La decisión
-sigue abierta.
+v1 y v2 usan **la misma base Postgres**, como dos versiones de un servicio durante un
+canary. Esto implica tres cosas:
+
+- **Las migraciones las aplica quien arranque primero.** Flyway usa un lock de Postgres y
+  las dos versiones leen la misma tabla `flyway_schema_history`. Toda migración nueva tiene
+  que ser compatible con la versión anterior (expand/contract), porque las dos conviven
+  sobre el mismo esquema.
+- **El estado es uno solo.** Un carrito creado en v1 se puede leer y cerrar en v2, y al
+  revés. `scripts/compare-v1-v2.py` lo comprueba en las dos direcciones.
+- **La concurrencia se resuelve en la base.** Si dos checkouts compiten por el mismo stock
+  desde versiones distintas, el `@Version` (optimistic locking) deja pasar uno y el otro
+  recibe `409 CONCURRENT_MODIFICATION`. El stock nunca queda negativo.

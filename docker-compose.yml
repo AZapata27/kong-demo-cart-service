@@ -1,15 +1,47 @@
-# v1 (Spring Boot) and v2 (Quarkus) side by side, same contract, different ports.
-# cart-v1 uses the image built from the v1.0.0 tag (see README, "Correr v1 y v2 juntas").
+# Postgres shared by v1 (Spring Boot) and v2 (Quarkus), like two versions of a service
+# during a canary. cart-v1 uses the image built from the v1 tag (see README).
 services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: cart-postgres
+    environment:
+      POSTGRES_DB: cart
+      POSTGRES_USER: cart
+      POSTGRES_PASSWORD: cart   # demo only; use a secret manager outside a laptop
+    ports:
+      - "5432:5432"
+    volumes:
+      - cart-pgdata:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/10-cart-test.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cart -d cart"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   cart-v1:
-    image: cart-service:1.0.0-spring
+    image: cart-service:1.1.0-spring
     container_name: cart-v1
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8081:8080"
+    environment: &db
+      DB_URL: jdbc:postgresql://postgres:5432/cart
+      DB_USER: cart
+      DB_PASSWORD: cart
 
   cart-v2:
     build: .
     image: cart-service:2.0.0-quarkus
     container_name: cart-v2
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8082:8080"
+    environment: *db
+
+volumes:
+  cart-pgdata:
