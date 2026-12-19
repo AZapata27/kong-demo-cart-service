@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1
+# v2 (Quarkus) as a GraalVM/Mandrel native executable. Slow to build (several minutes),
+# very fast to start. Build: docker build -f Dockerfile.native -t cart-service:2.0.0-native .
+
+# ---- build (Mandrel for JDK 25) ----
+FROM quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25 AS build
+USER root
+WORKDIR /workspace
+COPY --chown=quarkus:quarkus .mvn .mvn
+COPY --chown=quarkus:quarkus mvnw pom.xml ./
+COPY --chown=quarkus:quarkus api api
+COPY --chown=quarkus:quarkus src src
+RUN chown -R quarkus:quarkus /workspace
+USER quarkus
+RUN ./mvnw -B -q package -Dnative -DskipTests
+
+# ---- runtime ----
+FROM quay.io/quarkus/ubi9-quarkus-micro-image:2.0
+WORKDIR /work
+COPY --from=build --chown=1001:root --chmod=0755 /workspace/target/*-runner /work/application
+USER 1001
+EXPOSE 8080
+ENTRYPOINT ["./application", "-Dquarkus.http.host=0.0.0.0"]

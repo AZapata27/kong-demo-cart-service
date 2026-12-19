@@ -1,21 +1,25 @@
 # cart-service
 
-Microservicio de carrito de compras (v1, Spring Boot). Es la línea base de una migración
-a Quarkus (v2) y el backend real de la PoC de canary release con Kong Konnect.
+Microservicio de carrito de compras. **v2 corre en Quarkus 3.33 LTS con Java 25** y es la
+migración de la v1 en Spring Boot 3.5 con Java 21, que queda en el tag `v1.0.0`. También es el
+backend real de la PoC de canary release con Kong Konnect.
 
-La idea de la demo: v1 y v2 exponen **el mismo contrato HTTP** (`api/openapi.yaml`), Kong
-reparte el tráfico entre las dos, y cada respuesta dice quién contestó con los headers
+La idea de la demo es esta: v1 y v2 exponen **el mismo contrato HTTP** (`api/openapi.yaml`),
+Kong reparte el tráfico entre las dos, y cada respuesta dice quién contestó con los headers
 `X-Service-Version` y `X-Service-Runtime`.
 
-## Stack (v1)
+## Stack
 
-| | |
-|---|---|
-| Java | 21 |
-| Framework | Spring Boot 3.5.16 (Web MVC, Data JPA, Validation, Actuator) |
-| Base de datos | H2 en memoria + Flyway (el esquema y el catálogo se crean al arrancar) |
-| Contrato | OpenAPI 3.1 generado por springdoc, versionado en `api/openapi.yaml` |
-| Errores | RFC 9457 `application/problem+json` con un `code` estable |
+| | v1 (tag `v1.0.0`) | v2 (`main`) |
+|---|---|---|
+| Java | 21 | 25 |
+| Framework | Spring Boot 3.5.16 | Quarkus 3.33.5.1 (LTS) |
+| REST | Spring Web MVC | Quarkus REST (Jakarta REST) |
+| Persistencia | Spring Data JPA | Hibernate ORM with Panache |
+| Base de datos | H2 en memoria + Flyway | igual, con las mismas migraciones |
+| Contrato | springdoc → `api/openapi.yaml` | SmallRye OpenAPI, con un test de drift contra ese archivo |
+| Errores | `ProblemDetail` (RFC 9457) | mapper propio con la misma forma |
+| Health | Actuator | SmallRye Health en los mismos paths |
 
 ## Reglas de negocio
 
@@ -54,52 +58,92 @@ Códigos de error: `CART_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `ITEM_NOT_IN_CART` (40
 ## Correrlo
 
 ```bash
-./mvnw verify                 # 17 tests: dominio + contrato HTTP
-./mvnw spring-boot:run        # http://localhost:8080/swagger-ui
-
-docker compose up --build     # http://localhost:8081
+./mvnw verify                 # 18 tests: dominio, contrato HTTP y drift de OpenAPI (Java 25)
+./mvnw quarkus:dev            # http://localhost:8080/swagger-ui, con live reload
 ```
 
-`http/cart.http` tiene el recorrido completo para IntelliJ o VS Code (REST Client).
+`http/cart.http` tiene el recorrido completo para el HTTP Client de IntelliJ o el REST
+Client de VS Code.
+
+### Correr v1 y v2 juntas
+
+```bash
+# 1. Imagen de v1 desde el tag (una sola vez)
+git worktree add ../cart-service-v1 v1.0.0
+docker build -t cart-service:1.0.0-spring ../cart-service-v1
+
+# 2. v1 en :8081 y v2 en :8082
+docker compose up --build -d
+
+# 3. Mismo escenario contra las dos; termina en error si alguna respuesta difiere
+python3 scripts/compare-v1-v2.py
+```
+
+La única diferencia que se acepta es el cuerpo de `/health`, porque cada runtime lista sus
+checks a su manera. Solo `status` es parte del contrato.
+
+### Imagen nativa
+
+```bash
+docker build -f Dockerfile.native -t cart-service:2.0.0-native .
+```
+
+Usa Mandrel para JDK 25. Tarda varios minutos en construir, y el CI la construye y la prueba en
+cada PR.
 
 ## Estructura
 
 ```
 domain/        Entidades JPA (Cart, CartItem, Product), reglas, cupones y PricingPolicy.
-               Sin anotaciones de Spring, salvo los repositorios Spring Data.
+               Sin dependencias del framework: pasó de v1 a v2 sin cambios.
+persistence/   Repositorios Panache (en v1 eran Spring Data y vivían en domain/).
 application/   CartService: casos de uso y transacciones.
-api/           Controllers REST, DTOs de request y manejo de errores.
-config/        Propiedades tipadas, wiring del dominio y header de versión.
+api/           Recursos REST, DTOs de request, problem details y exception mappers.
+config/        @ConfigMapping, productores CDI y header de versión.
 ```
 
-El dominio usa solo `jakarta.persistence`, así que pasa a Quarkus casi sin cambios. Lo que
-cambia está en los bordes, y eso es lo que muestra la migración.
-
-## Mapa de migración a Quarkus (v2)
+## Qué cambió en la migración
 
 | Spring Boot (v1) | Quarkus (v2) |
 |---|---|
-| `@RestController`, `@GetMapping`… | Quarkus REST (JAX-RS): `@Path`, `@GET`… |
-| `@Service` + `@Transactional` (Spring) | `@ApplicationScoped` + `jakarta.transaction.Transactional` |
-| `JpaRepository` | Hibernate ORM with Panache (`PanacheRepositoryBase`) |
-| `@ConfigurationProperties` (records) | `@ConfigMapping` |
-| `@Configuration` + `@Bean` | CDI `@Produces` |
-| `@RestControllerAdvice` + `ProblemDetail` | `ExceptionMapper` (o `quarkus-http-problem`) |
-| `OncePerRequestFilter` | `@ServerResponseFilter` / `ContainerResponseFilter` |
-| Actuator `/health` | SmallRye Health con `quarkus.smallrye-health.root-path=/health` |
-| springdoc | SmallRye OpenAPI |
-| Flyway + H2 | Las extensiones `quarkus-flyway` y `quarkus-jdbc-h2` |
-| `@SpringBootTest` + MockMvc | `@QuarkusTest` + RestAssured |
+| `@RestController`, `@GetMapping`… | `@Path`, `@GET`… (Quarkus REST) |
+| `@Service` + `@Transactional` de Spring | `@ApplicationScoped` + `jakarta.transaction.Transactional` |
+| `JpaRepository`, `findAllByOrderBySkuAsc()` | `PanacheRepositoryBase`, `listAll(Sort.by("sku"))` |
+| `@ConfigurationProperties` (records) | `@ConfigMapping` (interfaces) |
+| `@Configuration` + `@Bean` | `@Produces @Singleton` (CDI) |
+| `@RestControllerAdvice` + `ProblemDetail` | `@ServerExceptionMapper` + record `Problem` |
+| `OncePerRequestFilter` | `@ServerResponseFilter` |
+| Actuator en `/health` | `quarkus.smallrye-health.root-path=/health` |
+| `@SpringBootTest` + MockMvc | `@QuarkusTest` + RestAssured, con los mismos escenarios |
 
-Criterio de éxito de v2: mismo `api/openapi.yaml`, los mismos escenarios de
-`CartApiTest` en verde y `X-Service-Runtime: quarkus/…`.
+No cambiaron las entidades JPA, las reglas, `PricingPolicy`, las migraciones de Flyway, los
+tests de dominio ni el contrato.
+
+**Trampa encontrada:** con `@Consumes(JSON)` a nivel de clase, un `POST /checkout` sin body
+ni `Content-Type` devuelve 415 en Quarkus, mientras que Spring lo acepta. Por eso
+`@Consumes` va solo en los métodos que reciben body. Los tests de contrato lo detectaron.
 
 ## Línea base para comparar
 
-Medido en el sandbox de desarrollo (JVM 21, sin tuning), solo como referencia. Hay que
-repetir la medición en la misma máquina contra v2 (JVM y nativo):
+Medido en el sandbox de desarrollo, con las dos en JVM, sin tuning y arrancando al mismo tiempo
+en el mismo host. Es solo una referencia: hay que repetir la medición en una máquina dedicada.
 
-| Métrica | v1 Spring Boot (JVM) |
-|---|---|
-| Arranque (`Started … in`) | ~4.1 s |
-| RSS después de arrancar | ~365 MB |
+| Métrica | v1 Spring Boot 3.5 / Java 21 | v2 Quarkus 3.33 / Java 25 (JVM) |
+|---|---|---|
+| Arranque | ~4.8–5.2 s | ~3.2 s |
+| RSS después de arrancar | ~370 MB | ~225 MB |
+
+## Flujo de trabajo (GitHub flow)
+
+1. `main` siempre se puede desplegar. Nadie hace commit directo a `main`.
+2. Cada cambio va en una rama corta (`feature/…`, `fix/…`) que sale de `main`.
+3. Se abre un PR. El CI corre los tests, la imagen JVM y la imagen nativa.
+4. Se hace merge con squash cuando el CI está en verde, y la rama se borra.
+5. Las versiones se marcan con tags (`v1.0.0`, `v2.0.0`).
+
+## Pendiente conocido
+
+Cada versión tiene su propia H2 en memoria. En un canary, un carrito creado en v1 no existe en
+v2 (404). Para la demo con Kong hay dos caminos: una base Postgres compartida con un esquema
+compatible entre versiones, o afinidad de sesión en Kong (consistent hashing). La decisión
+sigue abierta.

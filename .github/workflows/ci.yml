@@ -16,9 +16,22 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
           cache: maven
-      - name: Build and test
+      - name: Build and test (domain, HTTP contract, OpenAPI drift)
         run: ./mvnw -B verify
-      - name: Build container image
+      - name: Build container image (JVM)
         run: docker build -t cart-service:ci .
+
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native image
+        run: docker build -f Dockerfile.native -t cart-service:native .
+      - name: Smoke test native image
+        run: |
+          docker run -d --name cart-native -p 8080:8080 cart-service:native
+          for i in $(seq 1 30); do curl -sf localhost:8080/health/readiness && break; sleep 1; done
+          curl -sf -D - localhost:8080/version
+          docker logs cart-native | grep "started in"
