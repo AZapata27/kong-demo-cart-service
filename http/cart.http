@@ -1,5 +1,6 @@
 ### Works with the IntelliJ HTTP Client and the VS Code REST Client.
-@host = http://localhost:8081
+# 8081 = v1 (Spring Boot), 8082 = v2 (Quarkus)
+@host = http://localhost:8082
 
 ### Which implementation answered?
 GET {{host}}/version

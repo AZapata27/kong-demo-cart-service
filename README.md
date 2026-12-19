@@ -1,21 +1,25 @@
 # cart-service
 
-Microservicio de carrito de compras (v1, Spring Boot). Es la línea base de una migración
-a Quarkus (v2) y el backend real de la PoC de canary release con Kong Konnect.
+Microservicio de carrito de compras. **v2 corre en Quarkus 3.33 LTS con Java 25** y es la
+migración de la v1 en Spring Boot 3.5 con Java 21, que queda en el tag `v1.1.0`. También es el
+backend real de la PoC de canary release con Kong Konnect.
 
-La idea de la demo: v1 y v2 exponen **el mismo contrato HTTP** (`api/openapi.yaml`), Kong
-reparte el tráfico entre las dos, y cada respuesta dice quién contestó con los headers
+La idea de la demo es esta: v1 y v2 exponen **el mismo contrato HTTP** (`api/openapi.yaml`),
+Kong reparte el tráfico entre las dos, y cada respuesta dice quién contestó con los headers
 `X-Service-Version` y `X-Service-Runtime`.
 
-## Stack (v1)
+## Stack
 
-| | |
-|---|---|
-| Java | 21 |
-| Framework | Spring Boot 3.5.16 (Web MVC, Data JPA, Validation, Actuator) |
-| Base de datos | PostgreSQL 17 + Flyway (el esquema y el catálogo se crean al arrancar) |
-| Contrato | OpenAPI 3.1 generado por springdoc, versionado en `api/openapi.yaml` |
-| Errores | RFC 9457 `application/problem+json` con un `code` estable |
+| | v1 (tag `v1.1.0`) | v2 (`main`) |
+|---|---|---|
+| Java | 21 | 25 |
+| Framework | Spring Boot 3.5.16 | Quarkus 3.33.5.1 (LTS) |
+| REST | Spring Web MVC | Quarkus REST (Jakarta REST) |
+| Persistencia | Spring Data JPA | Hibernate ORM with Panache |
+| Base de datos | PostgreSQL 17 + Flyway | **la misma base**, con las mismas migraciones |
+| Contrato | springdoc → `api/openapi.yaml` | SmallRye OpenAPI, con un test de drift contra ese archivo |
+| Errores | `ProblemDetail` (RFC 9457) | mapper propio con la misma forma |
+| Health | Actuator | SmallRye Health en los mismos paths |
 
 ## Reglas de negocio
 
@@ -55,21 +59,70 @@ Códigos de error: `CART_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `ITEM_NOT_IN_CART` (40
 
 ```bash
 docker compose up -d postgres # Postgres en :5432 (bases cart y cart_test)
-./mvnw verify                 # 17 tests: dominio + contrato HTTP (usan cart_test)
-./mvnw spring-boot:run        # http://localhost:8080/swagger-ui (usa cart)
-
-docker compose up --build     # Postgres + v1 en http://localhost:8081
+./mvnw verify                 # 18 tests: dominio, contrato HTTP y drift de OpenAPI (Java 25, usan cart_test)
+./mvnw quarkus:dev            # http://localhost:8080/swagger-ui con live reload (usa cart)
 ```
 
-La base es **compartida**: cuando exista v2, correrá contra la misma base. Así un carrito
-creado en una versión se puede leer y cerrar en la otra, como pasa en un canary real. Las
-migraciones de Flyway deben ser compatibles hacia atrás (expand/contract), porque las dos
-versiones conviven sobre el mismo esquema. La conexión se configura con `DB_URL`, `DB_USER` y
-`DB_PASSWORD`.
+`http/cart.http` tiene el recorrido completo para el HTTP Client de IntelliJ o el REST
+Client de VS Code.
 
-`http/cart.http` tiene el recorrido completo para IntelliJ o VS Code (REST Client).
+### Correr v1 y v2 juntas
+
+```bash
+# 1. Imagen de v1 desde el tag (una sola vez)
+git worktree add ../cart-service-v1 v1.1.0
+docker build -t cart-service:1.1.0-spring ../cart-service-v1
+
+# 2. Postgres, v1 en :8081 y v2 en :8082, todos sobre la misma base
+docker compose up --build -d
+
+# 3. Mismo escenario contra las dos + carritos que cruzan de versión; falla si algo difiere
+python3 scripts/compare-v1-v2.py
+```
+
+La única diferencia que se acepta es el cuerpo de `/health`, porque cada runtime lista sus
+checks a su manera. Solo `status` es parte del contrato.
+
+> **Trazas de v1**: el agente de OpenTelemetry está en la imagen de v1 desde el PR de
+> observabilidad de `main`. Si tu imagen `cart-service:1.1.0-spring` salió del tag `v1.1.0`,
+> reconstrúyela desde `main` (`git -C ../cart-service-v1 checkout --detach origin/main`) o v1
+> arrancará sin el agente (`-javaagent` apuntaría a un jar que no existe y la JVM no inicia).
+
+### Imagen nativa
+
+```bash
+docker build -f Dockerfile.native -t cart-service:2.0.0-native .
+```
+
+Usa Mandrel para JDK 25. Tarda varios minutos en construir, y el CI la construye y la prueba en
+cada PR.
 
 ## Observabilidad (OpenTelemetry)
+
+v2 usa la extensión **`quarkus-opentelemetry`** (no el Java agent). Exporta por OTLP/HTTP al
+collector del repo `kong-poc-canary-konnect` (perfil `observability`, `:4318` en el host):
+
+- Spans de Quarkus REST, de Hibernate/Agroal y de cada sentencia SQL
+  (`quarkus.datasource.jdbc.telemetry=true` + `opentelemetry-jdbc`).
+- Logs por OTLP (`quarkus.otel.logs.enabled=true`, propiedad de build) con `trace_id`,
+  `span_id` y el MDC, así que `correlation_id` llega a Loki.
+- **Propagación W3C**: lee el `traceparent` que inyecta Kong; los spans de v2 quedan como
+  hijos de `kong.balancer` en la misma traza.
+- `CorrelationIdFilter` hace lo mismo que en v1: `X-Request-ID` (plugin correlation-id de
+  Kong) al MDC y como atributo `correlation_id` del span, más
+  `http.request.header.x-request-id` / `x-user-id` para que las consultas sirvan igual en v1 y v2.
+- Mismo `service.name` (`cart-service`) que v1; `service.version` (2.0.0) las distingue.
+- Muestreo `parentbased_always_off`: solo se traza lo que Kong trazó (los health checks no).
+  `OTEL_TRACES_SAMPLER=parentbased_always_on` para trazar llamadas directas a :8082.
+- Funciona igual en la imagen nativa: la extensión se compila dentro del binario.
+  `OTEL_SDK_DISABLED=true` apaga la telemetría sin recompilar.
+
+Por qué no el agente en v2: el agente instrumenta bytecode al cargar clases en la JVM y un
+binario nativo no tiene ese momento, así que con Mandrel no aplica. En modo JVM sí cargaría,
+pero Quarkus ya instrumenta sus extensiones y la guía oficial no lo recomienda: se duplicarían
+spans y sumaría arranque y memoria, justo lo que la migración quiere mostrar.
+
+### Cómo lo hace la v1 (Spring Boot, en `main` antes de la migración)
 
 v1 se instrumenta con el **OpenTelemetry Java agent 2.34.0**, que viene dentro de la imagen
 (`/otel/opentelemetry-javaagent.jar`, verificado por checksum) y se activa con
@@ -100,40 +153,63 @@ cliente -> Kong (span kong.balancer) --traceparent--> cart-v1 (POST /carts -> JP
 
 ```
 domain/        Entidades JPA (Cart, CartItem, Product), reglas, cupones y PricingPolicy.
-               Sin anotaciones de Spring, salvo los repositorios Spring Data.
+               Sin dependencias del framework: pasó de v1 a v2 sin cambios.
+persistence/   Repositorios Panache (en v1 eran Spring Data y vivían en domain/).
 application/   CartService: casos de uso y transacciones.
-api/           Controllers REST, DTOs de request y manejo de errores.
-config/        Propiedades tipadas, wiring del dominio y header de versión.
+api/           Recursos REST, DTOs de request, problem details y exception mappers.
+config/        @ConfigMapping, productores CDI y header de versión.
 ```
 
-El dominio usa solo `jakarta.persistence`, así que pasa a Quarkus casi sin cambios. Lo que
-cambia está en los bordes, y eso es lo que muestra la migración.
-
-## Mapa de migración a Quarkus (v2)
+## Qué cambió en la migración
 
 | Spring Boot (v1) | Quarkus (v2) |
 |---|---|
-| `@RestController`, `@GetMapping`… | Quarkus REST (JAX-RS): `@Path`, `@GET`… |
-| `@Service` + `@Transactional` (Spring) | `@ApplicationScoped` + `jakarta.transaction.Transactional` |
-| `JpaRepository` | Hibernate ORM with Panache (`PanacheRepositoryBase`) |
-| `@ConfigurationProperties` (records) | `@ConfigMapping` |
-| `@Configuration` + `@Bean` | CDI `@Produces` |
-| `@RestControllerAdvice` + `ProblemDetail` | `ExceptionMapper` (o `quarkus-http-problem`) |
-| `OncePerRequestFilter` | `@ServerResponseFilter` / `ContainerResponseFilter` |
-| Actuator `/health` | SmallRye Health con `quarkus.smallrye-health.root-path=/health` |
-| springdoc | SmallRye OpenAPI |
-| Flyway + PostgreSQL | `quarkus-flyway`, `quarkus-flyway-postgresql` y `quarkus-jdbc-postgresql` |
-| `@SpringBootTest` + MockMvc | `@QuarkusTest` + RestAssured |
+| `@RestController`, `@GetMapping`… | `@Path`, `@GET`… (Quarkus REST) |
+| `@Service` + `@Transactional` de Spring | `@ApplicationScoped` + `jakarta.transaction.Transactional` |
+| `JpaRepository`, `findAllByOrderBySkuAsc()` | `PanacheRepositoryBase`, `listAll(Sort.by("sku"))` |
+| `@ConfigurationProperties` (records) | `@ConfigMapping` (interfaces) |
+| `@Configuration` + `@Bean` | `@Produces @Singleton` (CDI) |
+| `@RestControllerAdvice` + `ProblemDetail` | `@ServerExceptionMapper` + record `Problem` |
+| `OncePerRequestFilter` | `@ServerResponseFilter` |
+| Actuator en `/health` | `quarkus.smallrye-health.root-path=/health` |
+| `@SpringBootTest` + MockMvc | `@QuarkusTest` + RestAssured, con los mismos escenarios |
 
-Criterio de éxito de v2: mismo `api/openapi.yaml`, los mismos escenarios de
-`CartApiTest` en verde y `X-Service-Runtime: quarkus/…`.
+No cambiaron las entidades JPA, las reglas, `PricingPolicy`, las migraciones de Flyway, los
+tests de dominio ni el contrato.
+
+**Trampa encontrada:** con `@Consumes(JSON)` a nivel de clase, un `POST /checkout` sin body
+ni `Content-Type` devuelve 415 en Quarkus, mientras que Spring lo acepta. Por eso
+`@Consumes` va solo en los métodos que reciben body. Los tests de contrato lo detectaron.
 
 ## Línea base para comparar
 
-Medido en el sandbox de desarrollo (JVM 21, sin tuning), solo como referencia. Hay que
-repetir la medición en la misma máquina contra v2 (JVM y nativo):
+Medido en el sandbox de desarrollo, con las dos en JVM, sin tuning y arrancando al mismo tiempo
+en el mismo host. Es solo una referencia: hay que repetir la medición en una máquina dedicada.
 
-| Métrica | v1 Spring Boot (JVM) |
-|---|---|
-| Arranque (`Started … in`) | ~4.1 s (con H2) |
-| RSS después de arrancar | ~365 MB |
+| Métrica | v1 Spring Boot 3.5 / Java 21 | v2 Quarkus 3.33 / Java 25 (JVM) |
+|---|---|---|
+| Arranque | ~4.8–5.2 s | ~3.2 s |
+| RSS después de arrancar | ~370 MB | ~225 MB |
+
+## Flujo de trabajo (GitHub flow)
+
+1. `main` siempre se puede desplegar. Nadie hace commit directo a `main`.
+2. Cada cambio va en una rama corta (`feature/…`, `fix/…`) que sale de `main`.
+3. Se abre un PR. El CI corre los tests, la imagen JVM y la imagen nativa.
+4. Se hace merge con squash cuando el CI está en verde, y la rama se borra.
+5. Las versiones se marcan con tags (`v1.0.0` con H2, `v1.1.0` con Postgres, `v2.0.0`).
+
+## Base de datos compartida
+
+v1 y v2 usan **la misma base Postgres**, como dos versiones de un servicio durante un
+canary. Esto implica tres cosas:
+
+- **Las migraciones las aplica quien arranque primero.** Flyway usa un lock de Postgres y
+  las dos versiones leen la misma tabla `flyway_schema_history`. Toda migración nueva tiene
+  que ser compatible con la versión anterior (expand/contract), porque las dos conviven
+  sobre el mismo esquema.
+- **El estado es uno solo.** Un carrito creado en v1 se puede leer y cerrar en v2, y al
+  revés. `scripts/compare-v1-v2.py` lo comprueba en las dos direcciones.
+- **La concurrencia se resuelve en la base.** Si dos checkouts compiten por el mismo stock
+  desde versiones distintas, el `@Version` (optimistic locking) deja pasar uno y el otro
+  recibe `409 CONCURRENT_MODIFICATION`. El stock nunca queda negativo.

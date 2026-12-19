@@ -1,121 +1,117 @@
 package io.quind.demo.cart.api;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.ContentType;
+import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.MediaType;
-import org.springframework.test.context.jdbc.Sql;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.ResultActions;
 
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import javax.sql.DataSource;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.startsWith;
 
 /**
- * Black-box tests of the HTTP contract. They only use URLs and JSON, so they describe the
- * behaviour the Quarkus version must keep (port them to RestAssured in v2).
- * They need a Postgres: {@code docker compose up -d postgres} (database cart_test).
+ * Black-box tests of the HTTP contract, ported one-to-one from v1 (MockMvc → RestAssured).
+ * Same scenarios, same URLs, same expected JSON. They need a Postgres:
+ * {@code docker compose up -d postgres} (database cart_test).
  */
-@SpringBootTest(properties = {
-        "spring.datasource.url=${TEST_DB_URL:jdbc:postgresql://localhost:5432/cart_test}"
-})
-@AutoConfigureMockMvc
-@Sql("/reset.sql")
+@QuarkusTest
 class CartApiTest {
 
-    @Autowired
-    MockMvc mvc;
+    @Inject
+    DataSource dataSource;
 
-    @Autowired
-    ObjectMapper json;
+    /** Was Spring's {@code @Sql("/reset.sql")}. */
+    @BeforeEach
+    void resetDatabase() throws Exception {
+        TestDatabase.run(dataSource, "/reset.sql");
+    }
 
     @Test
-    void fullShoppingFlow() throws Exception {
+    void fullShoppingFlow() {
         String cartId = createCart("customer-42");
 
-        send(post("/carts/{id}/items", cartId), "{\"sku\":\"KB-001\",\"quantity\":1}")
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totals.subtotal").value(89.90))
-                .andExpect(jsonPath("$.totals.shipping").value(7.99));
+        post("/carts/" + cartId + "/items", "{\"sku\":\"KB-001\",\"quantity\":1}")
+                .statusCode(200)
+                .body("totals.subtotal", equalTo(89.90f))
+                .body("totals.shipping", equalTo(7.99f));
 
-        send(post("/carts/{id}/items", cartId), "{\"sku\":\"MS-002\",\"quantity\":1}")
-                .andExpect(jsonPath("$.items.length()").value(2))
-                .andExpect(jsonPath("$.totals.subtotal").value(114.40))
-                .andExpect(jsonPath("$.totals.shipping").value(0.00));
+        post("/carts/" + cartId + "/items", "{\"sku\":\"MS-002\",\"quantity\":1}")
+                .body("items.size()", equalTo(2))
+                .body("totals.subtotal", equalTo(114.40f))
+                .body("totals.shipping", equalTo(0.00f));
 
-        send(put("/carts/{id}/coupon", cartId), "{\"code\":\"SAVE10\"}")
-                .andExpect(jsonPath("$.totals.discount").value(11.44))
-                .andExpect(jsonPath("$.totals.shipping").value(0.00))   // 102.96 >= 100
-                .andExpect(jsonPath("$.totals.tax").value(19.56))
-                .andExpect(jsonPath("$.totals.total").value(122.52));
+        put("/carts/" + cartId + "/coupon", "{\"code\":\"SAVE10\"}")
+                .body("totals.discount", equalTo(11.44f))
+                .body("totals.shipping", equalTo(0.00f))     // 102.96 >= 100
+                .body("totals.tax", equalTo(19.56f))
+                .body("totals.total", equalTo(122.52f));
 
-        mvc.perform(post("/carts/{id}/checkout", cartId))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("CHECKED_OUT"))
-                .andExpect(jsonPath("$.orderId").isNotEmpty());
+        given().when().post("/carts/" + cartId + "/checkout").then()
+                .statusCode(200)
+                .body("status", equalTo("CHECKED_OUT"))
+                .body("orderId", notNullValue());
 
-        send(post("/carts/{id}/items", cartId), "{\"sku\":\"KB-001\",\"quantity\":1}")
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("CART_CLOSED"));
+        post("/carts/" + cartId + "/items", "{\"sku\":\"KB-001\",\"quantity\":1}")
+                .statusCode(422)
+                .body("code", equalTo("CART_CLOSED"));
     }
 
     @Test
-    void checkoutReservesStock() throws Exception {
+    void checkoutReservesStock() {
         String first = createCart("a");
-        send(post("/carts/{id}/items", first), "{\"sku\":\"MN-005\",\"quantity\":5}").andExpect(status().isOk());
+        post("/carts/" + first + "/items", "{\"sku\":\"MN-005\",\"quantity\":5}").statusCode(200);
         String second = createCart("b");
-        send(post("/carts/{id}/items", second), "{\"sku\":\"MN-005\",\"quantity\":1}").andExpect(status().isOk());
+        post("/carts/" + second + "/items", "{\"sku\":\"MN-005\",\"quantity\":1}").statusCode(200);
 
-        mvc.perform(post("/carts/{id}/checkout", first)).andExpect(status().isOk());
+        given().when().post("/carts/" + first + "/checkout").then().statusCode(200);
 
-        mvc.perform(post("/carts/{id}/checkout", second))
-                .andExpect(status().isUnprocessableEntity())
-                .andExpect(jsonPath("$.code").value("INSUFFICIENT_STOCK"));
+        given().when().post("/carts/" + second + "/checkout").then()
+                .statusCode(422)
+                .body("code", equalTo("INSUFFICIENT_STOCK"));
     }
 
     @Test
-    void errorsUseProblemDetails() throws Exception {
-        mvc.perform(get("/carts/{id}", "00000000-0000-0000-0000-000000000000"))
-                .andExpect(status().isNotFound())
-                .andExpect(header().string("Content-Type", MediaType.APPLICATION_PROBLEM_JSON_VALUE))
-                .andExpect(jsonPath("$.code").value("CART_NOT_FOUND"));
+    void errorsUseProblemDetails() {
+        given().when().get("/carts/00000000-0000-0000-0000-000000000000").then()
+                .statusCode(404)
+                .contentType("application/problem+json")
+                .body("code", equalTo("CART_NOT_FOUND"));
 
-        send(post("/carts"), "{\"customerId\":\"\"}")
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
-                .andExpect(jsonPath("$.errors.customerId").exists());
+        post("/carts", "{\"customerId\":\"\"}")
+                .statusCode(400)
+                .body("code", equalTo("VALIDATION_ERROR"))
+                .body("errors.customerId", notNullValue());
     }
 
     @Test
-    void exposesVersionAndHealth() throws Exception {
-        mvc.perform(get("/version"))
-                .andExpect(status().isOk())
-                .andExpect(header().string("X-Service-Version", "1.1.0"))
-                .andExpect(jsonPath("$.runtime").value(org.hamcrest.Matchers.startsWith("spring-boot/")));
+    void exposesVersionAndHealth() {
+        given().when().get("/version").then()
+                .statusCode(200)
+                .header("X-Service-Version", "2.0.0")
+                .body("runtime", startsWith("quarkus/"));
 
-        mvc.perform(get("/health")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));
-        mvc.perform(get("/health/readiness")).andExpect(status().isOk());
-        mvc.perform(get("/health/liveness")).andExpect(status().isOk());
+        given().when().get("/health").then().statusCode(200).body("status", equalTo("UP"));
+        given().when().get("/health/readiness").then().statusCode(200);
+        given().when().get("/health/liveness").then().statusCode(200);
     }
 
-    private String createCart(String customerId) throws Exception {
-        String body = send(post("/carts"), "{\"customerId\":\"" + customerId + "\"}")
-                .andExpect(status().isCreated())
-                .andExpect(header().exists("Location"))
-                .andReturn().getResponse().getContentAsString();
-        JsonNode node = json.readTree(body);
-        return node.get("id").asText();
+    private String createCart(String customerId) {
+        return post("/carts", "{\"customerId\":\"" + customerId + "\"}")
+                .statusCode(201)
+                .header("Location", notNullValue())
+                .extract().path("id");
     }
 
-    private ResultActions send(org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request,
-                               String body) throws Exception {
-        return mvc.perform(request.contentType(MediaType.APPLICATION_JSON).content(body));
+    private static ValidatableResponse post(String path, String body) {
+        return given().contentType(ContentType.JSON).body(body).when().post(path).then();
+    }
+
+    private static ValidatableResponse put(String path, String body) {
+        return given().contentType(ContentType.JSON).body(body).when().put(path).then();
     }
 }

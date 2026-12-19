@@ -1,5 +1,5 @@
-# Postgres + cart-service v1 (Spring Boot). When v2 (Quarkus) exists it joins as a second
-# service that uses the SAME database, like two versions of a service during a canary.
+# Postgres shared by v1 (Spring Boot) and v2 (Quarkus), like two versions of a service
+# during a canary. cart-v1 uses the image built from the v1 tag (see README).
 services:
   postgres:
     image: postgres:17-alpine
@@ -20,7 +20,6 @@ services:
       retries: 10
 
   cart-v1:
-    build: .
     image: cart-service:1.1.0-spring
     container_name: cart-v1
     depends_on:
@@ -28,42 +27,46 @@ services:
         condition: service_healthy
     ports:
       - "8081:8080"
-    extra_hosts:
+    extra_hosts: &otel-host
       # The OTel Collector runs in the Kong repo's compose (profile observability) and publishes
       # OTLP/HTTP on the host's :4318. Docker Desktop resolves host.docker.internal; on Linux
       # this line enables it.
       - "host.docker.internal:host-gateway"
     environment:
-      SERVICE_VERSION: "1.1.0"
       DB_URL: jdbc:postgresql://postgres:5432/cart
       DB_USER: cart
       DB_PASSWORD: cart
-      # ---- OpenTelemetry Java agent: traces + logs -> OTel Collector -> Tempo / Loki ----
-      # JAVA_TOOL_OPTIONS replaces the Dockerfile's value, so the heap flag is repeated here.
+      # OpenTelemetry Java agent baked into the v1 image (see v1's Dockerfile and README).
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75 -javaagent:/otel/opentelemetry-javaagent.jar"
-      OTEL_JAVAAGENT_ENABLED: ${OTEL_ENABLED:-true}       # OTEL_ENABLED=false to run without it
+      OTEL_JAVAAGENT_ENABLED: ${OTEL_ENABLED:-true}
       OTEL_SERVICE_NAME: cart-service
-      # Same service.name for v1 and v2; service.version tells them apart (TraceQL:
-      # {resource.service.version="1.1.0"}).
       OTEL_RESOURCE_ATTRIBUTES: service.version=1.1.0,service.namespace=cart,deployment.environment.name=poc-canary
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://host.docker.internal:4318}
       OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
-      OTEL_TRACES_EXPORTER: otlp
-      OTEL_LOGS_EXPORTER: otlp
-      OTEL_METRICS_EXPORTER: none        # metrics stay with Kong's prometheus plugin for now
-      # W3C Trace Context (traceparent) + W3C Baggage: Kong injects traceparent, the agent reads
-      # it and the service's spans become children of kong.balancer in the same trace.
+      OTEL_METRICS_EXPORTER: none
       OTEL_PROPAGATORS: tracecontext,baggage
-      # parentbased_always_off: trace ONLY what Kong traced (follow the sampled flag of Kong's
-      # traceparent, i.e. tracing_sampling_rate). Requests without traceparent, such as Kong's
-      # health checks every 5 s, are not traced. To trace curls straight to :8081, set
-      # OTEL_TRACES_SAMPLER=parentbased_always_on.
       OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_always_off}
-      # Kong's correlation id (X-Request-ID) and the canary user as span attributes
-      # (http.request.header.x-request-id / x-user-id).
       OTEL_INSTRUMENTATION_HTTP_SERVER_CAPTURE_REQUEST_HEADERS: x-request-id,x-user-id
-      # MDC key correlation_id (CorrelationIdFilter) as an attribute of every OTLP log -> Loki.
       OTEL_INSTRUMENTATION_LOGBACK_APPENDER_EXPERIMENTAL_CAPTURE_MDC_ATTRIBUTES: correlation_id
+
+  cart-v2:
+    build: .
+    image: cart-service:2.0.0-quarkus
+    container_name: cart-v2
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8082:8080"
+    extra_hosts: *otel-host
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/cart
+      DB_USER: cart
+      DB_PASSWORD: cart
+      # quarkus-opentelemetry (no agent): the rest of the config is in application.properties.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://host.docker.internal:4318}
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_always_off}
+      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-false}      # true = run without telemetry
 
 volumes:
   cart-pgdata:

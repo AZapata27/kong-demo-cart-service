@@ -28,9 +28,36 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
           cache: maven
-      - name: Build and test
+      - name: Build and test (domain, HTTP contract, OpenAPI drift)
         run: ./mvnw -B verify
-      - name: Build container image
+      - name: Build container image (JVM)
         run: docker build -t cart-service:ci .
+
+  native:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: cart
+          POSTGRES_USER: cart
+          POSTGRES_PASSWORD: cart
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cart -d cart"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build native image
+        run: docker build -f Dockerfile.native -t cart-service:native .
+      - name: Smoke test native image
+        run: |
+          docker run -d --name cart-native --network host \
+            -e DB_URL=jdbc:postgresql://localhost:5432/cart cart-service:native
+          for i in $(seq 1 30); do curl -sf localhost:8080/health/readiness && break; sleep 1; done
+          curl -sf -D - localhost:8080/version
+          curl -sf -X POST localhost:8080/carts -H 'Content-Type: application/json' -d '{"customerId":"ci"}'
+          docker logs cart-native | grep "started in"

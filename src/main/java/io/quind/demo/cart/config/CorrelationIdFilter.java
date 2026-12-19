@@ -1,61 +1,66 @@
 package io.quind.demo.cart.config;
 
+import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.slf4j.MDC;
-import org.springframework.core.Ordered;
-import org.springframework.core.annotation.Order;
-import org.springframework.stereotype.Component;
-import org.springframework.web.filter.OncePerRequestFilter;
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.container.ContainerResponseContext;
+import org.jboss.logging.Logger;
+import org.jboss.logging.MDC;
+import org.jboss.resteasy.reactive.server.ServerRequestFilter;
+import org.jboss.resteasy.reactive.server.ServerResponseFilter;
 
-import java.io.IOException;
+import java.util.List;
 
 /**
  * Links each request to the correlation id that Kong's correlation-id plugin sends in
- * {@code X-Request-ID}:
+ * {@code X-Request-ID} (same behaviour as v1's servlet filter):
  * <ul>
  *   <li>MDC key {@code correlation_id}: every log line of the request carries it (console
- *       pattern and OTLP logs sent by the OpenTelemetry agent).</li>
- *   <li>Span attribute {@code correlation_id} on the server span the agent created, so Tempo
- *       can search by it. Without the agent the OpenTelemetry API is a no-op.</li>
+ *       format and the OTLP logs of quarkus-opentelemetry, which copies the MDC).</li>
+ *   <li>Span attribute {@code correlation_id} on the server span, so Tempo can search by it,
+ *       plus {@code http.request.header.x-request-id} / {@code x-user-id} like v1's Java agent.</li>
  * </ul>
- * It also writes one access log line per request (except health checks), so Loki has a log to
- * jump to the trace from.
+ * It also writes one access log line per request (except health checks).
  */
-@Component
-@Order(Ordered.HIGHEST_PRECEDENCE)
-public class CorrelationIdFilter extends OncePerRequestFilter {
+public class CorrelationIdFilter {
 
     public static final String HEADER = "X-Request-ID";
+    public static final String USER_HEADER = "X-User-Id";
     public static final String KEY = "correlation_id";
+    private static final String START = CorrelationIdFilter.class.getName() + ".start";
     private static final int MAX_LENGTH = 128;
 
-    private static final Logger log = LoggerFactory.getLogger(CorrelationIdFilter.class);
+    private static final AttributeKey<List<String>> REQUEST_ID_ATTR =
+            AttributeKey.stringArrayKey("http.request.header.x-request-id");
+    private static final AttributeKey<List<String>> USER_ATTR =
+            AttributeKey.stringArrayKey("http.request.header.x-user-id");
 
-    @Override
-    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
-            throws ServletException, IOException {
-        String correlationId = sanitize(request.getHeader(HEADER));
-        long start = System.nanoTime();
+    private static final Logger log = Logger.getLogger(CorrelationIdFilter.class);
+
+    @ServerRequestFilter(preMatching = true)
+    public void onRequest(ContainerRequestContext request) {
+        request.setProperty(START, System.nanoTime());
+        Span span = Span.current();
+        String correlationId = sanitize(request.getHeaderString(HEADER));
         if (correlationId != null) {
             MDC.put(KEY, correlationId);
-            Span.current().setAttribute(KEY, correlationId);
+            span.setAttribute(KEY, correlationId);
+            span.setAttribute(REQUEST_ID_ATTR, List.of(correlationId));
         }
-        try {
-            chain.doFilter(request, response);
-        } finally {
+        String user = sanitize(request.getHeaderString(USER_HEADER));
+        if (user != null) {
+            span.setAttribute(USER_ATTR, List.of(user));
+        }
+    }
+
+    @ServerResponseFilter
+    public void onResponse(ContainerRequestContext request, ContainerResponseContext response) {
+        String path = request.getUriInfo().getRequestUri().getRawPath();
+        if (!path.startsWith("/health") && request.getProperty(START) instanceof Long start) {
             long millis = (System.nanoTime() - start) / 1_000_000;
-            // Kong's active health checks hit /health/readiness every 5 s: not worth a log line.
-            if (!request.getRequestURI().startsWith("/health")) {
-                log.info("{} {} -> {} in {} ms", request.getMethod(), request.getRequestURI(), response.getStatus(), millis);
-            }
-            MDC.remove(KEY);
+            log.infof("%s %s -> %d in %d ms", request.getMethod(), path, response.getStatus(), millis);
         }
+        MDC.remove(KEY);
     }
 
     /** The header comes from outside: cap its length and drop control characters (log injection). */

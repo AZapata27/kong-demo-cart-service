@@ -1,27 +1,30 @@
 package io.quind.demo.cart.api;
 
-import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.tags.Tag;
 import io.quind.demo.cart.config.ServiceInfo;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RestController;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.MediaType;
+import org.eclipse.microprofile.openapi.annotations.Operation;
+import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 
 @Tag(name = "Service")
-@RestController
-public class VersionController {
+@Path("/version")
+@Produces(MediaType.APPLICATION_JSON)
+public class VersionResource {
 
     public record VersionInfo(String service, String version, String runtime, String javaVersion) {
     }
 
     private final VersionInfo info;
 
-    public VersionController(ServiceInfo service) {
+    public VersionResource(ServiceInfo service) {
         this.info = new VersionInfo(service.name(), service.version(), service.runtime(),
                 Runtime.version().toString());
     }
 
     @Operation(summary = "Which implementation answered (useful to watch a canary split)")
-    @GetMapping("/version")
+    @GET
     public VersionInfo version() {
         return info;
     }
