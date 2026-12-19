@@ -21,6 +21,9 @@ ARG OTEL_AGENT_VERSION=2.34.0
 ADD --chmod=0444 --checksum=sha256:da44154cea128257779c8a782b9651fd7c0c6aa177cd3810f9a867ac8509555d \
     https://repo1.maven.org/maven2/io/opentelemetry/javaagent/opentelemetry-javaagent/${OTEL_AGENT_VERSION}/opentelemetry-javaagent-${OTEL_AGENT_VERSION}.jar \
     /otel/opentelemetry-javaagent.jar
+# ADD --chmod también aplica 0444 a la carpeta /otel que crea: sin el bit x el usuario no root
+# no llega al jar y la JVM falla con "Error opening zip file".
+RUN chmod 0755 /otel
 USER 10001
 EXPOSE 8080
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
