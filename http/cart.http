@@ -1,0 +1,51 @@
+### Works with the IntelliJ HTTP Client and the VS Code REST Client.
+@host = http://localhost:8081
+
+### Which implementation answered?
+GET {{host}}/version
+
+### Catalog
+GET {{host}}/products
+
+### Create a cart
+# @name cart
+POST {{host}}/carts
+Content-Type: application/json
+
+{ "customerId": "customer-42" }
+
+### Add a product
+POST {{host}}/carts/{{cart.response.body.id}}/items
+Content-Type: application/json
+
+{ "sku": "KB-001", "quantity": 1 }
+
+### Add another product (crosses the free shipping threshold)
+POST {{host}}/carts/{{cart.response.body.id}}/items
+Content-Type: application/json
+
+{ "sku": "MS-002", "quantity": 1 }
+
+### Change a quantity
+PUT {{host}}/carts/{{cart.response.body.id}}/items/MS-002
+Content-Type: application/json
+
+{ "quantity": 2 }
+
+### Apply a coupon
+PUT {{host}}/carts/{{cart.response.body.id}}/coupon
+Content-Type: application/json
+
+{ "code": "SAVE10" }
+
+### Business rule error (422, problem+json)
+POST {{host}}/carts/{{cart.response.body.id}}/items
+Content-Type: application/json
+
+{ "sku": "ST-006", "quantity": 9 }
+
+### Checkout
+POST {{host}}/carts/{{cart.response.body.id}}/checkout
+
+### Health
+GET {{host}}/health

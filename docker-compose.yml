@@ -1,0 +1,11 @@
+# Runs v1 (Spring Boot). When v2 (Quarkus) exists, add it as a second service on another
+# port with the same contract; Kong will split traffic between the two.
+services:
+  cart-v1:
+    build: .
+    image: cart-service:1.0.0-spring
+    container_name: cart-v1
+    ports:
+      - "8081:8080"
+    environment:
+      SERVICE_VERSION: "1.0.0"
