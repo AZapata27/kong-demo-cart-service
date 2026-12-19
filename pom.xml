@@ -72,6 +72,18 @@
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-arc</artifactId>
         </dependency>
+        <!-- OpenTelemetry built into Quarkus (works in JVM and native): traces of REST, Hibernate
+             and JDBC, and logs over OTLP. The OpenTelemetry Java agent does not work in native mode
+             and Quarkus does not recommend it in JVM mode either. -->
+        <dependency>
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-opentelemetry</artifactId>
+        </dependency>
+        <!-- JDBC spans (one per SQL statement), enabled with quarkus.datasource.jdbc.telemetry. -->
+        <dependency>
+            <groupId>io.opentelemetry.instrumentation</groupId>
+            <artifactId>opentelemetry-jdbc</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>io.quarkus</groupId>

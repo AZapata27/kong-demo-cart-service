@@ -27,10 +27,27 @@ services:
         condition: service_healthy
     ports:
       - "8081:8080"
-    environment: &db
+    extra_hosts: &otel-host
+      # The OTel Collector runs in the Kong repo's compose (profile observability) and publishes
+      # OTLP/HTTP on the host's :4318. Docker Desktop resolves host.docker.internal; on Linux
+      # this line enables it.
+      - "host.docker.internal:host-gateway"
+    environment:
       DB_URL: jdbc:postgresql://postgres:5432/cart
       DB_USER: cart
       DB_PASSWORD: cart
+      # OpenTelemetry Java agent baked into the v1 image (see v1's Dockerfile and README).
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75 -javaagent:/otel/opentelemetry-javaagent.jar"
+      OTEL_JAVAAGENT_ENABLED: ${OTEL_ENABLED:-true}
+      OTEL_SERVICE_NAME: cart-service
+      OTEL_RESOURCE_ATTRIBUTES: service.version=1.1.0,service.namespace=cart,deployment.environment.name=poc-canary
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://host.docker.internal:4318}
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_METRICS_EXPORTER: none
+      OTEL_PROPAGATORS: tracecontext,baggage
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_always_off}
+      OTEL_INSTRUMENTATION_HTTP_SERVER_CAPTURE_REQUEST_HEADERS: x-request-id,x-user-id
+      OTEL_INSTRUMENTATION_LOGBACK_APPENDER_EXPERIMENTAL_CAPTURE_MDC_ATTRIBUTES: correlation_id
 
   cart-v2:
     build: .
@@ -41,7 +58,15 @@ services:
         condition: service_healthy
     ports:
       - "8082:8080"
-    environment: *db
+    extra_hosts: *otel-host
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/cart
+      DB_USER: cart
+      DB_PASSWORD: cart
+      # quarkus-opentelemetry (no agent): the rest of the config is in application.properties.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://host.docker.internal:4318}
+      OTEL_TRACES_SAMPLER: ${OTEL_TRACES_SAMPLER:-parentbased_always_off}
+      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-false}      # true = run without telemetry
 
 volumes:
   cart-pgdata:

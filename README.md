@@ -83,6 +83,11 @@ python3 scripts/compare-v1-v2.py
 La única diferencia que se acepta es el cuerpo de `/health`, porque cada runtime lista sus
 checks a su manera. Solo `status` es parte del contrato.
 
+> **Trazas de v1**: el agente de OpenTelemetry está en la imagen de v1 desde el PR de
+> observabilidad de `main`. Si tu imagen `cart-service:1.1.0-spring` salió del tag `v1.1.0`,
+> reconstrúyela desde `main` (`git -C ../cart-service-v1 checkout --detach origin/main`) o v1
+> arrancará sin el agente (`-javaagent` apuntaría a un jar que no existe y la JVM no inicia).
+
 ### Imagen nativa
 
 ```bash
@@ -91,6 +96,31 @@ docker build -f Dockerfile.native -t cart-service:2.0.0-native .
 
 Usa Mandrel para JDK 25. Tarda varios minutos en construir, y el CI la construye y la prueba en
 cada PR.
+
+## Observabilidad (OpenTelemetry)
+
+v2 usa la extensión **`quarkus-opentelemetry`** (no el Java agent). Exporta por OTLP/HTTP al
+collector del repo `kong-poc-canary-konnect` (perfil `observability`, `:4318` en el host):
+
+- Spans de Quarkus REST, de Hibernate/Agroal y de cada sentencia SQL
+  (`quarkus.datasource.jdbc.telemetry=true` + `opentelemetry-jdbc`).
+- Logs por OTLP (`quarkus.otel.logs.enabled=true`, propiedad de build) con `trace_id`,
+  `span_id` y el MDC, así que `correlation_id` llega a Loki.
+- **Propagación W3C**: lee el `traceparent` que inyecta Kong; los spans de v2 quedan como
+  hijos de `kong.balancer` en la misma traza.
+- `CorrelationIdFilter` hace lo mismo que en v1: `X-Request-ID` (plugin correlation-id de
+  Kong) al MDC y como atributo `correlation_id` del span, más
+  `http.request.header.x-request-id` / `x-user-id` para que las consultas sirvan igual en v1 y v2.
+- Mismo `service.name` (`cart-service`) que v1; `service.version` (2.0.0) las distingue.
+- Muestreo `parentbased_always_off`: solo se traza lo que Kong trazó (los health checks no).
+  `OTEL_TRACES_SAMPLER=parentbased_always_on` para trazar llamadas directas a :8082.
+- Funciona igual en la imagen nativa: la extensión se compila dentro del binario.
+  `OTEL_SDK_DISABLED=true` apaga la telemetría sin recompilar.
+
+Por qué no el agente en v2: el agente instrumenta bytecode al cargar clases en la JVM y un
+binario nativo no tiene ese momento, así que con Mandrel no aplica. En modo JVM sí cargaría,
+pero Quarkus ya instrumenta sus extensiones y la guía oficial no lo recomienda: se duplicarían
+spans y sumaría arranque y memoria, justo lo que la migración quiere mostrar.
 
 ## Estructura
 
