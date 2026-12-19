@@ -13,7 +13,7 @@ reparte el tráfico entre las dos, y cada respuesta dice quién contestó con lo
 |---|---|
 | Java | 21 |
 | Framework | Spring Boot 3.5.16 (Web MVC, Data JPA, Validation, Actuator) |
-| Base de datos | H2 en memoria + Flyway (el esquema y el catálogo se crean al arrancar) |
+| Base de datos | PostgreSQL 17 + Flyway (el esquema y el catálogo se crean al arrancar) |
 | Contrato | OpenAPI 3.1 generado por springdoc, versionado en `api/openapi.yaml` |
 | Errores | RFC 9457 `application/problem+json` con un `code` estable |
 
@@ -54,11 +54,18 @@ Códigos de error: `CART_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `ITEM_NOT_IN_CART` (40
 ## Correrlo
 
 ```bash
-./mvnw verify                 # 17 tests: dominio + contrato HTTP
-./mvnw spring-boot:run        # http://localhost:8080/swagger-ui
+docker compose up -d postgres # Postgres en :5432 (bases cart y cart_test)
+./mvnw verify                 # 17 tests: dominio + contrato HTTP (usan cart_test)
+./mvnw spring-boot:run        # http://localhost:8080/swagger-ui (usa cart)
 
-docker compose up --build     # http://localhost:8081
+docker compose up --build     # Postgres + v1 en http://localhost:8081
 ```
+
+La base es **compartida**: cuando exista v2, correrá contra la misma base. Así un carrito
+creado en una versión se puede leer y cerrar en la otra, como pasa en un canary real. Las
+migraciones de Flyway deben ser compatibles hacia atrás (expand/contract), porque las dos
+versiones conviven sobre el mismo esquema. La conexión se configura con `DB_URL`, `DB_USER` y
+`DB_PASSWORD`.
 
 `http/cart.http` tiene el recorrido completo para IntelliJ o VS Code (REST Client).
 
@@ -88,7 +95,7 @@ cambia está en los bordes, y eso es lo que muestra la migración.
 | `OncePerRequestFilter` | `@ServerResponseFilter` / `ContainerResponseFilter` |
 | Actuator `/health` | SmallRye Health con `quarkus.smallrye-health.root-path=/health` |
 | springdoc | SmallRye OpenAPI |
-| Flyway + H2 | Las extensiones `quarkus-flyway` y `quarkus-jdbc-h2` |
+| Flyway + PostgreSQL | `quarkus-flyway`, `quarkus-flyway-postgresql` y `quarkus-jdbc-postgresql` |
 | `@SpringBootTest` + MockMvc | `@QuarkusTest` + RestAssured |
 
 Criterio de éxito de v2: mismo `api/openapi.yaml`, los mismos escenarios de
@@ -101,5 +108,5 @@ repetir la medición en la misma máquina contra v2 (JVM y nativo):
 
 | Métrica | v1 Spring Boot (JVM) |
 |---|---|
-| Arranque (`Started … in`) | ~4.1 s |
+| Arranque (`Started … in`) | ~4.1 s (con H2) |
 | RSS después de arrancar | ~365 MB |
