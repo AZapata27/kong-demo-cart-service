@@ -14,6 +14,13 @@ FROM eclipse-temurin:21-jre
 WORKDIR /app
 RUN useradd --system --uid 10001 app
 COPY --from=build /workspace/target/cart-service.jar app.jar
+# OpenTelemetry Java agent (traces + logs, no code changes). It is only loaded when
+# JAVA_TOOL_OPTIONS has -javaagent:/otel/opentelemetry-javaagent.jar (see docker-compose.yml).
+# Version pinned and verified by checksum: Maven Central publishes the .sha256 next to the jar.
+ARG OTEL_AGENT_VERSION=2.34.0
+ADD --chmod=0444 --checksum=sha256:da44154cea128257779c8a782b9651fd7c0c6aa177cd3810f9a867ac8509555d \
+    https://repo1.maven.org/maven2/io/opentelemetry/javaagent/opentelemetry-javaagent/${OTEL_AGENT_VERSION}/opentelemetry-javaagent-${OTEL_AGENT_VERSION}.jar \
+    /otel/opentelemetry-javaagent.jar
 USER 10001
 EXPOSE 8080
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
