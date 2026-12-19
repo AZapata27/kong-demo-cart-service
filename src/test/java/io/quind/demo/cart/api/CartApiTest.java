@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -20,9 +21,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /**
  * Black-box tests of the HTTP contract. They only use URLs and JSON, so they describe the
  * behaviour the Quarkus version must keep (port them to RestAssured in v2).
+ * They need a Postgres: {@code docker compose up -d postgres} (database cart_test).
  */
-@SpringBootTest
+@SpringBootTest(properties = {
+        "spring.datasource.url=${TEST_DB_URL:jdbc:postgresql://localhost:5432/cart_test}"
+})
 @AutoConfigureMockMvc
+@Sql("/reset.sql")
 class CartApiTest {
 
     @Autowired
@@ -92,7 +97,7 @@ class CartApiTest {
     void exposesVersionAndHealth() throws Exception {
         mvc.perform(get("/version"))
                 .andExpect(status().isOk())
-                .andExpect(header().string("X-Service-Version", "1.0.0"))
+                .andExpect(header().string("X-Service-Version", "1.1.0"))
                 .andExpect(jsonPath("$.runtime").value(org.hamcrest.Matchers.startsWith("spring-boot/")));
 
         mvc.perform(get("/health")).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));

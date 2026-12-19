@@ -2,9 +2,10 @@ spring:
   application:
     name: cart-service
   datasource:
-    url: ${DB_URL:jdbc:h2:mem:cart;DB_CLOSE_DELAY=-1}
-    username: ${DB_USER:sa}
-    password: ${DB_PASSWORD:}
+    # Postgres shared by every version of the service (see docker-compose.yml).
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/cart}
+    username: ${DB_USER:cart}
+    password: ${DB_PASSWORD:cart}
   jpa:
     open-in-view: false
     hibernate:
