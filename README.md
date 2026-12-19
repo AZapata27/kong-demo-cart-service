@@ -122,6 +122,33 @@ binario nativo no tiene ese momento, así que con Mandrel no aplica. En modo JVM
 pero Quarkus ya instrumenta sus extensiones y la guía oficial no lo recomienda: se duplicarían
 spans y sumaría arranque y memoria, justo lo que la migración quiere mostrar.
 
+### Cómo lo hace la v1 (Spring Boot, en `main` antes de la migración)
+
+v1 se instrumenta con el **OpenTelemetry Java agent 2.34.0**, que viene dentro de la imagen
+(`/otel/opentelemetry-javaagent.jar`, verificado por checksum) y se activa con
+`JAVA_TOOL_OPTIONS` en `docker-compose.yml`. Sin cambiar código, el agente crea spans de la
+request HTTP, de JPA/Hibernate y de cada consulta JDBC, y envía los logs de Logback por OTLP.
+
+```
+cliente -> Kong (span kong.balancer) --traceparent--> cart-v1 (POST /carts -> JPA -> INSERT)
+                       \                                   \
+                        +-------- OTLP/HTTP :4318 ----------+--> OTel Collector -> Tempo / Loki
+```
+
+- **Propagación W3C**: Kong manda el header `traceparent` con el trace id; el agente lo lee y
+  los spans de cart-service quedan como hijos de `kong.balancer` en la MISMA traza.
+- **Correlation id**: el plugin correlation-id de Kong manda `X-Request-ID`.
+  `CorrelationIdFilter` lo pone en el MDC (`correlation_id`) y como atributo del span; el
+  agente además guarda `http.request.header.x-request-id` y `x-user-id`.
+- **Logs ↔ trazas**: cada log lleva `trace_id`, `span_id` y `correlation_id` (consola y Loki).
+- **Muestreo**: `parentbased_always_off`, solo se traza lo que Kong trazó. Los health checks
+  de Kong no generan trazas. Para trazar un `curl` directo a :8081:
+  `$env:OTEL_TRACES_SAMPLER="parentbased_always_on"; docker compose up -d --force-recreate cart-v1`.
+- El collector vive en el repo `kong-poc-canary-konnect` (perfil `observability`) y publica
+  `:4318` en el host; el contenedor llega por `host.docker.internal`. Sin el collector el
+  servicio funciona igual (el agente solo registra que no pudo exportar). `OTEL_ENABLED=false`
+  apaga el agente.
+
 ## Estructura
 
 ```
