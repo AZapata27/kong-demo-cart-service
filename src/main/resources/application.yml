@@ -16,6 +16,12 @@ spring:
     problemdetails:
       enabled: true
 
+# trace_id / span_id are put in the MDC by the OpenTelemetry Java agent (logback-mdc
+# instrumentation); correlation_id by CorrelationIdFilter (X-Request-ID from Kong).
+logging:
+  pattern:
+    level: "%5p [trace_id=%X{trace_id:-} span_id=%X{span_id:-} correlation_id=%X{correlation_id:-}]"
+
 server:
   port: ${PORT:8080}
   shutdown: graceful
