@@ -63,9 +63,6 @@ docker compose up -d postgres # Postgres en :5432 (bases cart y cart_test)
 ./mvnw quarkus:dev            # http://localhost:8080/swagger-ui con live reload (usa cart)
 ```
 
-`http/cart.http` tiene el recorrido completo para el HTTP Client de IntelliJ o el REST
-Client de VS Code.
-
 ### Correr v1 y v2 juntas
 
 Para la demo del canary no hace falta nada de esto: en `kong-canary-release-demo`,
@@ -83,12 +80,9 @@ docker build -t cart-service:1.1.0-spring ../cart-service-v1
 # 2. Postgres, v1 en :8081 y v2 en :8082, todos sobre la misma base.
 #    Siempre desde ESTA carpeta: el compose de cart-service-v1 usa los mismos nombres de contenedor.
 docker compose up --build -d
-
-# 3. Mismo escenario contra las dos + carritos que cruzan de versión; falla si algo difiere
-python3 scripts/compare-v1-v2.py
 ```
 
-La única diferencia que se acepta es el cuerpo de `/health`, porque cada runtime lista sus
+La única diferencia aceptada entre las dos es el cuerpo de `/health`, porque cada runtime lista sus
 checks a su manera. Solo `status` es parte del contrato.
 
 ### Imagen nativa
@@ -212,7 +206,7 @@ canary. Esto implica tres cosas:
   que ser compatible con la versión anterior (expand/contract), porque las dos conviven
   sobre el mismo esquema.
 - **El estado es uno solo.** Un carrito creado en v1 se puede leer y cerrar en v2, y al
-  revés. `scripts/compare-v1-v2.py` lo comprueba en las dos direcciones.
+  revés.
 - **La concurrencia se resuelve en la base.** Si dos checkouts compiten por el mismo stock
   desde versiones distintas, el `@Version` (optimistic locking) deja pasar uno y el otro
   recibe `409 CONCURRENT_MODIFICATION`. El stock nunca queda negativo.
