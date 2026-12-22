@@ -1,5 +1,7 @@
 # Postgres shared by v1 (Spring Boot) and v2 (Quarkus), like two versions of a service
 # during a canary. cart-v1 uses the image built from the v1 tag (see README).
+# Fixed project name: the repo folder can be called anything without duplicating containers.
+name: cart-service
 services:
   postgres:
     image: postgres:17-alpine

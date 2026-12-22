@@ -1,8 +1,8 @@
-# cart-service
+# kong-demo-cart-service
 
-Microservicio de carrito de compras. **v2 corre en Quarkus 3.33 LTS con Java 25** y es la
+`cart-service`, el microservicio de carrito de compras. **v2 corre en Quarkus 3.33 LTS con Java 25** y es la
 migración de la v1 en Spring Boot 3.5 con Java 21, que queda en la rama `release/v1`. También es el
-backend real de la PoC de canary release con Kong Konnect.
+backend real de la demo de canary release con Kong Konnect.
 
 La idea de la demo es esta: v1 y v2 exponen **el mismo contrato HTTP** (`api/openapi.yaml`),
 Kong reparte el tráfico entre las dos, y cada respuesta dice quién contestó con los headers
@@ -68,7 +68,7 @@ Client de VS Code.
 
 ### Correr v1 y v2 juntas
 
-Para la demo del canary no hace falta nada de esto: en `kong-poc-canary-konnect`,
+Para la demo del canary no hace falta nada de esto: en `kong-canary-release-demo`,
 `.\demo.ps1 preparar` construye las dos imágenes desde este repo y `.\demo.ps1 subir` levanta todo.
 
 A mano, v1 se construye desde la rama **`release/v1`** (no desde el tag `v1.1.0`, que no trae el
@@ -103,7 +103,7 @@ cada PR.
 ## Observabilidad (OpenTelemetry)
 
 v2 usa la extensión **`quarkus-opentelemetry`** (no el Java agent). Exporta por OTLP/HTTP al
-collector del repo `kong-poc-canary-konnect` (perfil `observability`, `:4318` en el host):
+collector del repo `kong-canary-release-demo` (perfil `observability`, `:4318` en el host):
 
 - Spans de Quarkus REST, de Hibernate/Agroal y de cada sentencia SQL
   (`quarkus.datasource.jdbc.telemetry=true` + `opentelemetry-jdbc`).
@@ -147,7 +147,7 @@ cliente -> Kong (span kong.balancer) --traceparent--> cart-v1 (POST /carts -> JP
 - **Muestreo**: `parentbased_always_off`, solo se traza lo que Kong trazó. Los health checks
   de Kong no generan trazas. Para trazar un `curl` directo a :8081:
   `$env:OTEL_TRACES_SAMPLER="parentbased_always_on"; docker compose up -d --force-recreate cart-v1`.
-- El collector vive en el repo `kong-poc-canary-konnect` (perfil `observability`) y publica
+- El collector vive en el repo `kong-canary-release-demo` (perfil `observability`) y publica
   `:4318` en el host; el contenedor llega por `host.docker.internal`. Sin el collector el
   servicio funciona igual (el agente solo registra que no pudo exportar). `OTEL_ENABLED=false`
   apaga el agente.
