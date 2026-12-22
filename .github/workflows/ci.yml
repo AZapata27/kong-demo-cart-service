@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch: # by hand (Actions > ci > Run workflow): also builds the native image
 
 permissions:
   contents: read
@@ -35,7 +36,9 @@ jobs:
       - name: Build container image (JVM)
         run: docker build -t cart-service:ci .
 
+  # About 9 minutes and the demo runs the JVM image, so it only runs on demand.
   native:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     services:
       postgres:

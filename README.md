@@ -91,8 +91,8 @@ checks a su manera. Solo `status` es parte del contrato.
 docker build -f Dockerfile.native -t cart-service:2.0.0-native .
 ```
 
-Usa Mandrel para JDK 25. Tarda varios minutos en construir, y el CI la construye y la prueba en
-cada PR.
+Usa Mandrel para JDK 25. Tarda varios minutos en construir. El CI la construye y la prueba solo
+cuando lo lanzas a mano (**Actions > ci > Run workflow**): córrelo si cambias dependencias.
 
 ## Observabilidad (OpenTelemetry)
 
@@ -192,7 +192,7 @@ en el mismo host. Es solo una referencia: hay que repetir la medición en una m�
 
 1. `main` siempre se puede desplegar. Nadie hace commit directo a `main`.
 2. Cada cambio va en una rama corta (`feature/…`, `fix/…`) que sale de `main`.
-3. Se abre un PR. El CI corre los tests, la imagen JVM y la imagen nativa.
+3. Se abre un PR. El CI corre los tests y construye la imagen JVM.
 4. Se hace merge con squash cuando el CI está en verde, y la rama se borra.
 5. Las versiones se marcan con tags (`v1.0.0` con H2, `v1.1.0` con Postgres, `v2.0.0`).
 
