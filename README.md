@@ -1,7 +1,7 @@
 # cart-service
 
 Microservicio de carrito de compras. **v2 corre en Quarkus 3.33 LTS con Java 25** y es la
-migración de la v1 en Spring Boot 3.5 con Java 21, que queda en el tag `v1.1.0`. También es el
+migración de la v1 en Spring Boot 3.5 con Java 21, que queda en la rama `release/v1`. También es el
 backend real de la PoC de canary release con Kong Konnect.
 
 La idea de la demo es esta: v1 y v2 exponen **el mismo contrato HTTP** (`api/openapi.yaml`),
@@ -10,7 +10,7 @@ Kong reparte el tráfico entre las dos, y cada respuesta dice quién contestó c
 
 ## Stack
 
-| | v1 (tag `v1.1.0`) | v2 (`main`) |
+| | v1 (`release/v1`) | v2 (`main`) |
 |---|---|---|
 | Java | 21 | 25 |
 | Framework | Spring Boot 3.5.16 | Quarkus 3.33.5.1 (LTS) |
@@ -68,12 +68,20 @@ Client de VS Code.
 
 ### Correr v1 y v2 juntas
 
+Para la demo del canary no hace falta nada de esto: en `kong-poc-canary-konnect`,
+`.\demo.ps1 preparar` construye las dos imágenes desde este repo y `.\demo.ps1 subir` levanta todo.
+
+A mano, v1 se construye desde la rama **`release/v1`** (no desde el tag `v1.1.0`, que no trae el
+agente de OpenTelemetry y no arranca con este compose):
+
 ```bash
-# 1. Imagen de v1 desde el tag (una sola vez)
-git worktree add ../cart-service-v1 v1.1.0
+# 1. Imagen de v1 (una sola vez, o cuando cambie release/v1)
+git fetch origin release/v1
+git worktree add --detach ../cart-service-v1 origin/release/v1
 docker build -t cart-service:1.1.0-spring ../cart-service-v1
 
-# 2. Postgres, v1 en :8081 y v2 en :8082, todos sobre la misma base
+# 2. Postgres, v1 en :8081 y v2 en :8082, todos sobre la misma base.
+#    Siempre desde ESTA carpeta: el compose de cart-service-v1 usa los mismos nombres de contenedor.
 docker compose up --build -d
 
 # 3. Mismo escenario contra las dos + carritos que cruzan de versión; falla si algo difiere
@@ -82,11 +90,6 @@ python3 scripts/compare-v1-v2.py
 
 La única diferencia que se acepta es el cuerpo de `/health`, porque cada runtime lista sus
 checks a su manera. Solo `status` es parte del contrato.
-
-> **Trazas de v1**: el agente de OpenTelemetry está en la imagen de v1 desde el PR de
-> observabilidad de `main`. Si tu imagen `cart-service:1.1.0-spring` salió del tag `v1.1.0`,
-> reconstrúyela desde `main` (`git -C ../cart-service-v1 checkout --detach origin/main`) o v1
-> arrancará sin el agente (`-javaagent` apuntaría a un jar que no existe y la JVM no inicia).
 
 ### Imagen nativa
 
